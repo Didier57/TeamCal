@@ -2217,6 +2217,17 @@ label small,
   opacity: 0.95;
 }
 
+.day-events-layer {
+  position: relative;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.day-events-layer .planning-event {
+  pointer-events: auto;
+  margin: 0;
+}
+
 .planning-event-title {
   display: block;
   overflow: hidden;

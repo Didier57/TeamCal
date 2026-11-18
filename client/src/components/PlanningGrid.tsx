@@ -1,4 +1,13 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent
+} from 'react';
 import 'flag-icons/css/flag-icons.min.css';
 import { countryLabel } from '../countries';
 import { useI18n } from '../i18n';
@@ -335,14 +344,14 @@ export function PlanningGrid({
     );
   }
 
-  function chip(occurrence: Occurrence) {
+  function chip(occurrence: Occurrence, style?: CSSProperties) {
     const color = occurrence.categoryColor ?? occurrence.calendarColor;
     const description = descriptionText(occurrence.description, settings.allowHtmlDescription);
     return (
       <div
         key={occurrence.id}
         className={`planning-event ${occurrence.allDay ? 'all-day' : ''}`}
-        style={{ background: color, borderColor: color }}
+        style={{ background: color, borderColor: color, ...style }}
         draggable
         onDragStart={(event) => {
           dragged.current = occurrence;
@@ -593,6 +602,44 @@ export function PlanningGrid({
     );
   }
 
+  function dayLayout(calendarId: string) {
+    const firstHour = hours[0] ?? 0;
+    const total = hours.length;
+    const dayEnd = firstHour + total;
+    const hourOf = (iso: string) => {
+      const value = toDateTimeInput(iso, timeZone);
+      return Number(value.slice(11, 13)) + Number(value.slice(14, 16)) / 60;
+    };
+    const entries = events
+      .filter((occurrence) => {
+        if (occurrence.allDay || occurrence.calendarId !== calendarId) return false;
+        const startKey = dateKeyOf(new Date(occurrence.start), timeZone);
+        const endKey = dateKeyOf(new Date(new Date(occurrence.end).getTime() - 1000), timeZone);
+        return startKey <= anchorKey && endKey >= anchorKey;
+      })
+      .map((occurrence) => {
+        const startKey = dateKeyOf(new Date(occurrence.start), timeZone);
+        const endKey = dateKeyOf(new Date(new Date(occurrence.end).getTime() - 1000), timeZone);
+        const start = startKey < anchorKey ? firstHour : Math.max(firstHour, hourOf(occurrence.start));
+        const end = endKey > anchorKey ? dayEnd : Math.min(dayEnd, hourOf(occurrence.end));
+        return { occurrence, start, end };
+      })
+      .filter((entry) => entry.end > entry.start)
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+    const laneEnds: number[] = [];
+    const items = entries.map((entry) => {
+      let lane = laneEnds.findIndex((end) => end <= entry.start);
+      if (lane === -1) {
+        lane = laneEnds.length;
+        laneEnds.push(entry.end);
+      } else {
+        laneEnds[lane] = entry.end;
+      }
+      return { ...entry, lane };
+    });
+    return { items, lanes: Math.max(1, laneEnds.length), firstHour, total };
+  }
+
   if (view === 'day') {
     const resourceCalendars = calendars;
     return (
@@ -609,39 +656,50 @@ export function PlanningGrid({
               </div>
             ))}
           </div>
-          {resourceCalendars.map((calendar) => (
-            <div className="planning-row" key={calendar.id} style={rowStyle(hours.length + 1)}>
-              <div className="planning-resource">
-                <span className="color-dot" style={{ background: calendar.color }} />
-                <span className="planning-resource-name">{calendar.ownerName}</span>
-              </div>
-              <div
-                className={`planning-cell all-day-cell ${calendar.canCreate ? 'creatable' : ''}`}
-                onClick={() => createAllDayInCell(calendar, anchorKey)}
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={(event) => dropOnCell(event, calendar.id, anchorKey)}
-              >
-                {(allDayByCell.get(`${calendar.id}|${anchorKey}`) ?? []).map(chip)}
-              </div>
-              {hours.map((hour) => (
-                <div
-                  key={hour}
-                  className={`planning-cell ${calendar.canCreate ? 'creatable' : ''}`}
-                  onClick={() => createInCell(calendar, anchorKey, hour)}
-                  onDragOver={(event) => event.preventDefault()}
-                  onDrop={(event) => dropOnCell(event, calendar.id, anchorKey, hour)}
-                >
-                  {(eventsByCell.get(`${calendar.id}|${anchorKey}`) ?? [])
-                    .filter(
-                      (occurrence) =>
-                        !occurrence.allDay &&
-                        Number(toDateTimeInput(occurrence.start, timeZone).slice(11, 13)) === hour
-                    )
-                    .map(chip)}
+          {resourceCalendars.map((calendar) => {
+            const layout = dayLayout(calendar.id);
+            return (
+              <div className="planning-row" key={calendar.id} style={rowStyle(hours.length + 1)}>
+                <div className="planning-resource">
+                  <span className="color-dot" style={{ background: calendar.color }} />
+                  <span className="planning-resource-name">{calendar.ownerName}</span>
                 </div>
-              ))}
-            </div>
-          ))}
+                <div
+                  className={`planning-cell all-day-cell ${calendar.canCreate ? 'creatable' : ''}`}
+                  onClick={() => createAllDayInCell(calendar, anchorKey)}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => dropOnCell(event, calendar.id, anchorKey)}
+                >
+                  {(allDayByCell.get(`${calendar.id}|${anchorKey}`) ?? []).map((occurrence) =>
+                    chip(occurrence)
+                  )}
+                </div>
+                {hours.map((hour) => (
+                  <div
+                    key={hour}
+                    className={`planning-cell ${calendar.canCreate ? 'creatable' : ''}`}
+                    onClick={() => createInCell(calendar, anchorKey, hour)}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => dropOnCell(event, calendar.id, anchorKey, hour)}
+                  />
+                ))}
+                <div
+                  className="day-events-layer"
+                  style={{ gridColumn: `3 / span ${hours.length}`, gridRow: 1 }}
+                >
+                  {layout.items.map(({ occurrence, start, end, lane }) =>
+                    chip(occurrence, {
+                      position: 'absolute',
+                      left: `${((start - layout.firstHour) / layout.total) * 100}%`,
+                      width: `calc(${((end - start) / layout.total) * 100}% - 2px)`,
+                      top: `calc(4px + (100% - 8px) * ${lane / layout.lanes})`,
+                      height: `calc((100% - 8px) / ${layout.lanes} - 3px)`
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -679,7 +737,9 @@ export function PlanningGrid({
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={(event) => dropOnCell(event, calendar.id, key)}
               >
-                {(eventsByCell.get(`${calendar.id}|${key}`) ?? []).map(chip)}
+                {(eventsByCell.get(`${calendar.id}|${key}`) ?? []).map((occurrence) =>
+                  chip(occurrence)
+                )}
               </div>
             ))}
           </div>
